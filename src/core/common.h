@@ -33,6 +33,7 @@ struct EngineKey {
     GSY_EngineId type;
     std::string bind_ip;
     uint16_t port;
+    uint64_t virtual_endpoint = 0;
     auto operator<=>(const EngineKey&) const = default;
 };
 struct EngineEntry {
@@ -103,15 +104,6 @@ struct ServerEntry {
     std::unordered_map<GSY_ConnectionHwnd, std::weak_ptr<mqas::core::IConnect>> connections;
 };
 namespace mqas::core { struct TlsConfiguration; }
-ErrorCode prepare_p2p_server(const std::shared_ptr<ServerEntry>&, GSY_EngineId,
-    const toml::value&, mqas::io::SocketAddress&, std::shared_ptr<mqas::io::UdpSocket>&,
-    std::shared_ptr<const mqas::core::TlsConfiguration>&);
-ErrorCode attach_p2p_server_engine(const std::shared_ptr<ServerEntry>&,
-    const std::shared_ptr<ServerEngineEntry>&, const std::shared_ptr<mqas::io::UdpSocket>&, const toml::value&);
-void stop_p2p_server(const std::shared_ptr<ServerEntry>&);
-bool authenticate_p2p_server(const std::shared_ptr<ServerEntry>&, const std::shared_ptr<mqas::core::IConnect>&);
-void attach_p2p_server_stream_policy(const std::shared_ptr<ServerEntry>&,
-    const std::shared_ptr<mqas::core::IConnect>&, GSY_ConnectionHwnd);
 struct ServerEngineEntry {
     EngineKey key;
     sockaddr_storage bind_addr{};

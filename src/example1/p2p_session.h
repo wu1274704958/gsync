@@ -1,8 +1,11 @@
 #pragma once
 #include <array>
+#include <memory>
 #include <cstdint>
 #include <mqas/io/ip.h>
 #include <chrono>
+
+class P2PRelaySocket;
 
 // One helper negotiation. Its handle is consumed after successful authentication.
 struct P2PSession {
@@ -17,6 +20,7 @@ struct P2PSession {
     uint32_t peer_id = 0;
     uint32_t self_id = 0;
     bool is_server = false;
+    std::shared_ptr<P2PRelaySocket> relay;
     mqas::io::SocketAddress peer_address;
     uint64_t issued_at_ms = 0;
     uint64_t expires_at_ms = 0;

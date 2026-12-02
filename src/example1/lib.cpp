@@ -10,7 +10,9 @@
 #include "engine_stages.hpp"
 
 
-GSY_DEFINE_ENGINE_TYPE(AllEngineType, gsync::stages::ConnectConfig, gsync::stages::ServerConfig)
+GSY_TEMPLATE_BY_ENGINE_TYPE_FOR_ENGINE(EngineImplementations)
+GSY_TEMPLATE_BY_ENGINE_TYPE_FOR_CONNECTION(AllEngineType, gsync::stages::ConnectConfig)
+GSY_TEMPLATE_BY_ENGINE_TYPE_FOR_SERVER(AllEngineType, gsync::stages::ServerConfig)
 
 ErrorCode GSY_connect_session(const char* config_file, GSY_SessionHandle session,
     GSY_BaseConnectionContext* context, GSY_ConnectionHwnd* out_connection)

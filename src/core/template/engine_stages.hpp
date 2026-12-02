@@ -1,5 +1,6 @@
 #pragma once
 
+#include <variant>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -24,10 +25,18 @@ template<auto Stage, auto Function> struct Handler {
     static constexpr auto function = Function;
 };
 template<class... Handlers> struct StageList {};
-template<GSY_EngineId Id, class Option, class Stages> struct Engine {
+struct EmptyState {};
+template<class... Types> struct EngineTypes {};
+template<class Engine> struct EngineStart {
+    using engine_type = Engine;
+    std::shared_ptr<typename Engine::socket_type> socket;
+};
+template<GSY_EngineId Id, class Option, class Stages, class Implementations = EngineTypes<>, class State = EmptyState> struct Engine {
     static constexpr GSY_EngineId id = Id;
     using option_type = Option;
     using stages = Stages;
+    using implementations = Implementations;
+    using state_type = State;
 };
 template<class... Engines> struct Registry {
     static consteval bool unique_ids() {
@@ -48,6 +57,26 @@ struct Lookup<Id, Registry<First, Rest...>> {
 };
 template<GSY_EngineId Id, class Registry>
 using Option = typename Lookup<Id, Registry>::type::option_type;
+
+template<class Primary, class Implementations> struct EngineStartType;
+template<class Primary>
+struct EngineStartType<Primary, EngineTypes<>> { using type = EngineStart<Primary>; };
+template<class Primary>
+struct EngineStartType<Primary, EngineTypes<Primary>> { using type = EngineStart<Primary>; };
+template<class Primary, class Second, class... Others>
+struct EngineStartType<Primary, EngineTypes<Primary, Second, Others...>> {
+    using type = std::variant<EngineStart<Primary>, EngineStart<Second>, EngineStart<Others>...>;
+};
+template<class Primary, class Description>
+using EngineSelection = typename EngineStartType<Primary, typename Description::implementations>::type;
+
+template<class Selection, class Start>
+decltype(auto) visit_engine_start(const Selection& selection, Start&& start) {
+    if constexpr (requires { typename Selection::engine_type; })
+        return std::forward<Start>(start)(selection);
+    else
+        return std::visit(std::forward<Start>(start), selection);
+}
 
 template<auto Stage, class Frame, class... Handlers>
 ErrorCode run(StageList<Handlers...>, Frame& frame) {

@@ -33,10 +33,17 @@ int main(int argc, char** argv) {
         engine.init(argc > 3 ? argv[3] : SERVER_CONFIG_PATH, mqas::core::EngineFlags::Server);
         engine.start_recv();
         engine.process_conns();
+        decltype(engine) ipv6(io);
+        if (argc > 4) {
+            ipv6.init(argv[4], mqas::core::EngineFlags::Server);
+            ipv6.start_recv();
+            ipv6.process_conns();
+        }
         auto timer = io.make_shared<mqas::io::Timer>();
         const auto duration = argc > 2 ? std::stoul(argv[2]) : 5000ul;
         timer->start([&](mqas::io::Timer* t) { t->stop(); io.stop(); }, duration, 0);
         io.run();
+        if (argc > 4) ipv6.close();
         engine.close();
         return 0;
     }

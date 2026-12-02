@@ -11,20 +11,21 @@
 namespace gsync::stages {
 
 // Validate runs on the caller's thread. All subsequent stages run on the I/O thread.
+template<class State, class Selection>
 struct ConnectAttempt {
+    using selection_type = Selection;
     const GSY_ContextExtension* options = nullptr; // Only valid during Validate.
     GSY_BaseConnectionContext* context = nullptr;
     GSY_ConnectionHwnd handle = InvalidConnection;
     std::string path;
     std::shared_ptr<toml::value> config;
     mqas::io::SocketAddress remote{};
-    std::shared_ptr<void> extension;
-    std::shared_ptr<mqas::io::UdpSocket> socket;
+    [[no_unique_address]] State state{};
+    Selection selection{};
     std::shared_ptr<const mqas::core::TlsConfiguration> tls;
     std::string server_name;
     uint64_t handshake_timeout_ms = 0;
 
-    mqas::core::engine_base_interface* engine = nullptr;
     std::shared_ptr<mqas::core::engine_base_interface> private_engine;
     std::weak_ptr<EngineEntry> shared_engine;
     std::weak_ptr<mqas::core::IConnect> transport;
@@ -35,8 +36,8 @@ struct ConnectAttempt {
     ErrorCode close_reason = EC_Disconnected;
 };
 
-template<GSY_EngineId Id, class Config>
-void finish_connection(const std::shared_ptr<ConnectAttempt>& attempt) {
+template<GSY_EngineId Id, class Config, class Attempt>
+void finish_connection(const std::shared_ptr<Attempt>& attempt) {
     if (std::exchange(attempt->terminal_scheduled, true)) return;
     attempt->closing = true;
     if (attempt->timer && attempt->timer->is_start()) attempt->timer->stop();
@@ -50,16 +51,15 @@ void finish_connection(const std::shared_ptr<ConnectAttempt>& attempt) {
         attempt->timer.reset();
         attempt->transport.reset();
         attempt->tls.reset();
-        attempt->socket.reset();
-        attempt->extension.reset();
+        attempt->selection = typename Attempt::selection_type{};
         const auto callback = attempt->connected ? attempt->context->on_disconnect : attempt->context->on_error;
         if (callback) callback(attempt->close_reason, attempt->handle);
         unregister_outbound_connection(attempt->handle);
     }, true);
 }
 
-template<GSY_EngineId Id, class Config>
-void close_connection(const std::shared_ptr<ConnectAttempt>& attempt, ErrorCode code) {
+template<GSY_EngineId Id, class Config, class Attempt>
+void close_connection(const std::shared_ptr<Attempt>& attempt, ErrorCode code) {
     if (std::exchange(attempt->closing, true)) return;
     attempt->close_reason = code;
     if (auto conn = attempt->transport.lock(); conn && !conn->is_closed()) {
@@ -69,8 +69,8 @@ void close_connection(const std::shared_ptr<ConnectAttempt>& attempt, ErrorCode 
     }
 }
 
-template<GSY_EngineId Id, class Config>
-void complete_handshake(const std::shared_ptr<ConnectAttempt>& attempt, mqas::core::IConnect& conn) {
+template<GSY_EngineId Id, class Config, class Attempt>
+void complete_handshake(const std::shared_ptr<Attempt>& attempt, mqas::core::IConnect& conn) {
     if (attempt->closing || attempt->connected) return;
     const auto security = conn.security_info();
     if (security.handshake == mqas::core::HandshakeState::Pending) return;
@@ -85,16 +85,17 @@ void complete_handshake(const std::shared_ptr<ConnectAttempt>& attempt, mqas::co
     if (attempt->context->on_connect) attempt->context->on_connect(EC_Ok, attempt->handle);
 }
 
-template<class Engine>
-ErrorCode prepare_connection_engine(ConnectAttempt& attempt, GSY_EngineId id) {
+template<class Engine, class Attempt>
+ErrorCode prepare_connection_engine(Attempt& attempt, GSY_EngineId id,
+    const std::shared_ptr<typename Engine::socket_type>& socket, Engine*& driver) {
     // A supplied socket can already belong to another engine. Use a private engine
     // for this attempt, with its own TLS configuration and connection lifetime.
-    if (attempt.socket || attempt.tls) {
+    if (socket || attempt.tls) {
         auto engine = std::make_shared<Engine>(*io_cxt);
         engine->init(*attempt.config, attempt.path.c_str(), mqas::core::EngineFlags::None,
-            attempt.socket, attempt.tls);
+            socket, attempt.tls);
         engine->start_recv();
-        attempt.engine = engine.get();
+        driver = engine.get();
         attempt.private_engine = std::move(engine);
         return EC_Ok;
     }
@@ -113,7 +114,7 @@ ErrorCode prepare_connection_engine(ConnectAttempt& attempt, GSY_EngineId id) {
                 mqas::core::EngineFlags::None, bind_addr, storage);
             if (engine->get_settings_hash() != mqas::core::EngineSettingsHasher{}(candidate) ||
                 engine->get_settings_view() != candidate) return EC_EngineConfigMismatch;
-            attempt.engine = engine;
+            driver = engine;
             attempt.shared_engine = it->second;
             return EC_Ok;
         }
@@ -136,25 +137,26 @@ ErrorCode prepare_connection_engine(ConnectAttempt& attempt, GSY_EngineId id) {
     entry->engine = engine.get();
     engine->start_recv();
     engine_map.emplace(key, entry);
-    attempt.engine = engine.release();
+    driver = engine.release();
     attempt.shared_engine = entry;
     return EC_Ok;
 }
 
-template<class Engine, GSY_EngineId Id, class Config>
-ErrorCode start_connection(const std::shared_ptr<ConnectAttempt>& attempt) {
+template<class Engine, GSY_EngineId Id, class Config, class Attempt>
+ErrorCode start_connection(const std::shared_ptr<Attempt>& attempt,
+    const std::shared_ptr<typename Engine::socket_type>& socket) {
     attempt->config = std::make_shared<toml::value>(toml::parse(attempt->path));
     mqas::core::engine_driver::normalize_engine_config(attempt->config, attempt->path.c_str());
     auto code = run<Connect::BeforeEngine, Id, Config>(*attempt);
     if (code != EC_Ok) return code;
-    code = prepare_connection_engine<Engine>(*attempt, Id);
+    Engine* driver = nullptr;
+    code = prepare_connection_engine(*attempt, Id, socket, driver);
     if (code != EC_Ok) return code;
     code = run<Connect::InitEngine, Id, Config>(*attempt);
     if (code != EC_Ok) return code;
     code = run<Connect::BeforeConnect, Id, Config>(*attempt);
     if (code != EC_Ok) return code;
 
-    auto* driver = static_cast<Engine*>(attempt->engine);
     auto engine = driver->get_engine();
     const auto& addr = attempt->remote;
     engine->whitelist_addr.push_back(addr);
@@ -169,7 +171,7 @@ ErrorCode start_connection(const std::shared_ptr<ConnectAttempt>& attempt) {
         connect_map.emplace(handle, conn);
     }
     if (auto owner = attempt->shared_engine.lock()) connection_engines[handle] = owner;
-    std::weak_ptr<ConnectAttempt> weak = attempt;
+    std::weak_ptr<Attempt> weak = attempt;
     conn->on_close_signal.connect([weak](mqas::core::IConnect&) {
         if (auto state = weak.lock()) {
             if (!state->closing && !state->connected) state->close_reason = EC_ConnectFailed;
@@ -208,7 +210,10 @@ ErrorCode connect_internal(GSY_EngineId id, const char* path, const char* ip, sh
     if (!is_running) return EC_NotInitialized;
     if (!path || !*path || !context) return EC_Fail;
     if (options && std::is_void_v<Option<I + 1, Config>>) return EC_EngineNotMatch;
-    auto attempt = std::make_shared<ConnectAttempt>();
+    using Primary = std::tuple_element_t<I, Engines>;
+    using Description = typename Lookup<I + 1, Config>::type;
+    using Attempt = ConnectAttempt<typename Description::state_type, EngineSelection<Primary, Description>>;
+    auto attempt = std::make_shared<Attempt>();
     attempt->context = context;
     attempt->path = path;
     attempt->options = options;
@@ -228,12 +233,15 @@ ErrorCode connect_internal(GSY_EngineId id, const char* path, const char* ip, sh
         return EC_NotInitialized;
     }
     out = handle;
-    using Engine = std::tuple_element_t<I, Engines>;
     push_task([attempt, valid_remote] {
         if (attempt->closing) return;
         auto result = EC_InvalidAddress;
         if (valid_remote) {
-            try { result = start_connection<Engine, I + 1, Config>(attempt); }
+            try {
+                result = visit_engine_start(attempt->selection, [&]<class Selected>(const EngineStart<Selected>& selected) {
+                    return start_connection<Selected, I + 1, Config>(attempt, selected.socket);
+                });
+            }
             catch (...) { result = EC_ConnectFailed; }
         }
         if (result != EC_Ok) close_connection<I + 1, Config>(attempt, result);

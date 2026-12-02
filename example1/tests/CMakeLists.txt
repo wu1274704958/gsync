@@ -88,6 +88,14 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME p2p_unauthenticated_rejected COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/test_stream_examples.py p2p
         $<TARGET_FILE:test_launch_server> $<TARGET_FILE:test_connect_server>)
+    foreach(scenario relay-forced relay-fallback relay-mixed relay-bad-pin relay-no-datagram)
+        add_test(NAME p2p_${scenario} COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_ipv6_fallback.py $<TARGET_FILE:gsync_e1>
+            $<TARGET_FILE:test_lobby_registration> ${CMAKE_CURRENT_SOURCE_DIR}
+            ${CMAKE_CURRENT_SOURCE_DIR}/p2p_isolated_config.toml ${scenario}
+            $<TARGET_FILE:mqas_relay_sample_server>)
+        set_tests_properties(p2p_${scenario} PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
+    endforeach()
     if(MQAS_TEST_IPV6_LOOPBACK)
         add_test(NAME p2p_ipv6_fallback COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/test_ipv6_fallback.py $<TARGET_FILE:gsync_e1>
@@ -124,6 +132,9 @@ if(Python3_Interpreter_FOUND)
         ${CMAKE_CURRENT_SOURCE_DIR}/test_server_engine_reuse.py ${CMAKE_SOURCE_DIR} $<TARGET_FILE:gsync_e1_test>)
     set_tests_properties(server_engine_reuse PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
 endif()
+
+add_executable(mqas_relay_sample_server ${CMAKE_SOURCE_DIR}/mqas/examples/test_relay_ser/main.cpp)
+target_link_libraries(mqas_relay_sample_server PRIVATE mqas)
 
 add_executable(test_direct_stream_registry test_direct_stream_registry.cpp)
 target_link_libraries(test_direct_stream_registry PRIVATE mqas)

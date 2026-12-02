@@ -5,6 +5,7 @@
 #include "mqas/tools/stream/p2p_helper_client.h"
 #include "mqas/tools/stream/p2p_lobby_client.h"
 #include "p2p_datagram_stream.hpp"
+#include "p2p_relay_socket.hpp"
 
 constexpr uint32_t P2PLobbyStreamIndex = 1;
 constexpr uint32_t P2PHelperStreamIndex = 2;
@@ -18,11 +19,14 @@ using P2PDatagramStreamPair = mqas::core::StreamVariantPair<P2PDatagramStreamInd
 //hole punching
 using HolePunchingStream = mqas::core::StreamVariant<P2PLobbyStreamPair,P2PHelperStreamPair>;
 //direct datagram
-using P2PDatagramEngine = mqas::core::sub_engine<mqas::core::engine<mqas::core::Connect<mqas::core::StreamVariant<P2PDatagramStreamPair>>>>;
+using P2PEngine = mqas::core::engine<mqas::core::Connect<mqas::core::StreamVariant<P2PDatagramStreamPair>>>;
+using P2PDatagramEngine = mqas::core::sub_engine<P2PEngine>;
+using P2PRelayEngine = mqas::core::sub_engine<P2PEngine, mqas::core::engine_driver, P2PRelaySocket>;
 //hole punching
 using HolePunchingEngine = mqas::core::sub_engine<mqas::core::engine<mqas::core::Connect<HolePunchingStream>>>;
 
-using AllEngineType = std::tuple<HolePunchingEngine,P2PDatagramEngine>;
+using AllEngineType = std::tuple<HolePunchingEngine, P2PDatagramEngine>;
+using EngineImplementations = std::tuple<HolePunchingEngine, P2PDatagramEngine, P2PRelayEngine>;
 
 template<typename SP,typename S,typename C,uint8_t CC>
 requires requires

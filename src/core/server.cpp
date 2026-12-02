@@ -41,7 +41,7 @@ void recycle_server_hwnd(GSY_ServerHwnd hwnd)
 bool server_endpoint_overlaps(const sockaddr& addr)
 {
     for (const auto& [key, entry] : server_engines)
-        if (mqas::core::bind_endpoints_overlap(reinterpret_cast<const sockaddr&>(entry->bind_addr), addr)) return true;
+        if (!key.virtual_endpoint && mqas::core::bind_endpoints_overlap(reinterpret_cast<const sockaddr&>(entry->bind_addr), addr)) return true;
     return false;
 }
 void cleanup_server_engine(const std::shared_ptr<ServerEngineEntry>& entry)
