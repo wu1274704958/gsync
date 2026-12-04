@@ -7,7 +7,7 @@
 #include <easylogging++.h>
 #include <limits>
 
-using P2PDatagramStreamVariant = mqas::core::StreamVariant<P2PDatagramStreamPair>;
+using P2PDatagramStreamVariant = P2PStreamVariant;
 using P2PDatagramConnect       = mqas::core::Connect<P2PDatagramStreamVariant>;
 
 static bool is_datagram_handle(GSY_ConnectionHwnd handle) {

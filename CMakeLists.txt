@@ -38,3 +38,9 @@ set(GSY_SOURCE_FILES
 add_subdirectory(mqas)
 
 add_subdirectory(example1)
+
+
+option(GSYNC_BUILD_FILE_TRANSFER "Build the P2P file transfer TUI" OFF)
+if(GSYNC_BUILD_FILE_TRANSFER)
+    add_subdirectory(p2p_file_transfer)
+endif()

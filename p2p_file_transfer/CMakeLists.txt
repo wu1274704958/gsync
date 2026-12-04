@@ -1,0 +1,32 @@
+find_package(Threads REQUIRED)
+find_package(toml11 CONFIG REQUIRED)
+if(WIN32)
+    find_package(unofficial-pdcurses CONFIG REQUIRED)
+    set(file_transfer_curses unofficial::pdcurses::pdcurses)
+else()
+    find_package(Curses REQUIRED)
+    set(file_transfer_curses ${CURSES_LIBRARIES})
+endif()
+
+add_executable(gsync_file_transfer main.cpp)
+target_include_directories(gsync_file_transfer PRIVATE ${CURSES_INCLUDE_DIRS} ${boringssl_INCLUDE_DIR})
+target_link_libraries(gsync_file_transfer PRIVATE gsync_e1 Threads::Threads toml11::toml11
+    ${boringssl_crypto_LIBRARY} ${file_transfer_curses})
+install(TARGETS gsync_file_transfer RUNTIME DESTINATION bin)
+if(GSYNC_BUILD_UNIT_TEST)
+    add_executable(test_file_transfer_storage storage_test.cpp)
+    target_include_directories(test_file_transfer_storage PRIVATE ${boringssl_INCLUDE_DIR})
+    target_link_libraries(test_file_transfer_storage PRIVATE ${boringssl_crypto_LIBRARY})
+    add_test(NAME file_transfer_storage COMMAND test_file_transfer_storage)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_dependencies(gsync_file_transfer mqas_p2p_sample_server mqas_relay_sample_server)
+        foreach(scenario direct relay relay_nopace relay_nopace_custom_queue resume direct_idle relay_idle reverse)
+            add_test(NAME file_transfer_${scenario}
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/integration_test.py"
+                "$<TARGET_FILE:gsync_file_transfer>" "$<TARGET_FILE:mqas_p2p_sample_server>"
+                "$<TARGET_FILE:mqas_relay_sample_server>" "${CMAKE_SOURCE_DIR}/mqas/certificate" "${scenario}")
+            set_tests_properties(file_transfer_${scenario} PROPERTIES TIMEOUT 100 RUN_SERIAL TRUE)
+        endforeach()
+    endif()
+endif()

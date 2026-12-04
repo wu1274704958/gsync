@@ -24,7 +24,7 @@ public:
     }
 
     void start(const mqas::io::SocketAddress& relay, const std::string& pin, std::string ticket,
-        std::string negotiation, unsigned timeout_ms, std::function<void(ErrorCode)> complete) {
+        std::string negotiation, unsigned timeout_ms, size_t datagram_queue_limit, std::function<void(ErrorCode)> complete) {
         negotiation_ = std::move(negotiation);
         completion_ = std::move(complete);
         ticket_ = std::move(ticket);
@@ -36,6 +36,7 @@ public:
             config["engine_config"]["server_cert_sha256"] = pin;
             config["lsquic_settings"]["es_datagrams"] = 1;
             config["relay"]["datagram_min_size"] = 1200;
+            config["relay"]["datagram_queue_limit"] = static_cast<std::int64_t>(datagram_queue_limit);
             engine_ = std::make_unique<Engine>(*io_cxt);
             engine_->init(config, nullptr, mqas::core::EngineFlags::None);
             const auto weak = weak_from_this();
@@ -61,6 +62,7 @@ public:
     constexpr uint16_t max_udp_payload() const noexcept { return 1200; }
     decltype(mqas::io::UdpSocket::on_recv_signal) on_recv_signal;
     sigc::signal<void()> on_disconnected;
+    sigc::signal<void()> on_writable;
 
     bool ready() const noexcept { return ready_; }
 
@@ -144,6 +146,9 @@ private:
         });
         relay_->on_ready.connect([weak] {
             if (auto self = weak.lock()) self->schedule(EC_Ok);
+        });
+        relay_->on_writable.connect([weak] {
+            if (auto self = weak.lock(); self && self->ready_) self->on_writable.emit();
         });
         relay_->on_disconnected.connect([weak] {
             if (auto self = weak.lock()) self->schedule(EC_Disconnected);

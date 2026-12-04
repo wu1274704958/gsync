@@ -1,0 +1,9 @@
+name = "peer-a"
+host = "127.0.0.1"
+port = 8084
+download = "downloads"
+lobby_config = "lobby.toml"
+peer_config = "peer.toml"
+workers = 4
+streams = 4
+chunk_mib = 4

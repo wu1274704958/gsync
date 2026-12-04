@@ -5,11 +5,13 @@
 #include "mqas/tools/stream/p2p_helper_client.h"
 #include "mqas/tools/stream/p2p_lobby_client.h"
 #include "p2p_datagram_stream.hpp"
+#include "p2p_reliable_stream.hpp"
 #include "p2p_relay_socket.hpp"
 
 constexpr uint32_t P2PLobbyStreamIndex = 1;
 constexpr uint32_t P2PHelperStreamIndex = 2;
 constexpr uint32_t P2PDatagramStreamIndex = 3;
+constexpr uint32_t P2PReliableStreamIndex = 4;
 
 //lobby
 using P2PLobbyStreamPair = mqas::core::StreamVariantPair<P2PLobbyStreamIndex, mqas::tools::p2p::P2PLobbyClientStream>;
@@ -18,8 +20,11 @@ using P2PHelperStreamPair = mqas::core::StreamVariantPair<P2PHelperStreamIndex, 
 using P2PDatagramStreamPair = mqas::core::StreamVariantPair<P2PDatagramStreamIndex, P2PDatagramStream>;
 //hole punching
 using HolePunchingStream = mqas::core::StreamVariant<P2PLobbyStreamPair,P2PHelperStreamPair>;
-//direct datagram
-using P2PEngine = mqas::core::engine<mqas::core::Connect<mqas::core::StreamVariant<P2PDatagramStreamPair>>>;
+//direct reliable
+using P2PReliableStreamPair = mqas::core::StreamVariantPair<P2PReliableStreamIndex, P2PReliableStream>;
+using P2PStreamVariant = mqas::core::StreamVariant<P2PDatagramStreamPair, P2PReliableStreamPair>;
+using P2PConnect = mqas::core::Connect<P2PStreamVariant>;
+using P2PEngine = mqas::core::engine<P2PConnect>;
 using P2PDatagramEngine = mqas::core::sub_engine<P2PEngine>;
 using P2PRelayEngine = mqas::core::sub_engine<P2PEngine, mqas::core::engine_driver, P2PRelaySocket>;
 //hole punching

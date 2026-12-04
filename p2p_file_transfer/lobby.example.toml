@@ -1,0 +1,17 @@
+[engine_config]
+bind_ip = "0.0.0.0"
+port = 0
+alpn = "echo"
+server_cert_sha256 = "REPLACE_WITH_LOBBY_CERTIFICATE_SHA256"
+log_level = "warning"
+log_config = """
+* GLOBAL:
+   FILENAME = "file-transfer.log"
+   ENABLED = true
+   TO_FILE = true
+   TO_STANDARD_OUTPUT = false
+"""
+
+[relay]
+# Maximum pending DATAGRAMs on the client connection to Relay.
+datagram_queue_limit = 64

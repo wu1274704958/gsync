@@ -27,7 +27,7 @@ int main(int argc, char** argv)
     engine.get_engine()->whitelist_port.push_back(8101);
     auto conn = engine.get_engine()->connect(peer, N_LSQVER).lock();
     if (!conn) return 3;
-    using Conn = mqas::core::Connect<mqas::core::StreamVariant<P2PDatagramStreamPair>>;
+    using Conn = P2PConnect;
     using RID = Conn::StreamRequestId;
     std::vector<RID> completed;
     std::vector<RID> failed;

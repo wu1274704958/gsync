@@ -16,6 +16,18 @@ from p2p_abi import (ACCEPT, CC, CHANNEL_RESULT, CREATED, DCON, DCtx, DEND, DERR
                      READY, REG, REQ, S, SC, ServerCtx, ServerOptions, U)
 
 
+RELIABLE_REQUEST = C.CFUNCTYPE(I, P, U, S, U)
+RELIABLE_CHANGE_RET = C.CFUNCTYPE(None, P, U, S, I)
+RELIABLE_DATA = C.CFUNCTYPE(C.c_size_t, P, U, S, P, C.c_size_t)
+RELIABLE_EVENT = C.CFUNCTYPE(None, P, U, S)
+
+
+class ReliableContext(C.Structure):
+    _fields_ = [("user", P), ("request", RELIABLE_REQUEST), ("change_ret", RELIABLE_CHANGE_RET),
+                ("data", RELIABLE_DATA), ("writable", RELIABLE_EVENT),
+                ("end", RELIABLE_EVENT)]
+
+
 def wait_for(fn):
     deadline = time.monotonic() + 12
     while time.monotonic() < deadline:
@@ -100,9 +112,41 @@ def peer(dll, config, peer_config, port, pipe, initiator, directory, scenario):
         channel = CHANNEL_RESULT(event("channel"))
         dg.channel_result = C.cast(channel, P)
         accepted = api("ServerConnectPeerDatagram", I, U, S, C.POINTER(DCtx), U)
+        def read_reliable(_user, _handle, _stream, data, size):
+            if server and "read_resumed" not in events:
+                events["partial"] = C.string_at(data, 1)
+                return 1
+            events["reliable_data"] = events.get("reliable_data", b"") + C.string_at(data, size)
+            return size
+
+        write_reliable = api("WritePeerReliableStream", I, U, S, C.c_char_p, C.c_size_t)
+        finish_reliable = api("FinishPeerReliableStream", I, U, S)
+        cancel_reliable = api("CancelPeerReliableStream", I, U, S)
+        closed_streams = set()
+        enable_reliable_read = api("SetPeerReliableReadEnabled", I, U, S, I)
+
+        def change_ret_reliable(user, h, sid, code):
+            if code == 0 and not server:
+                events["change_ret_operation"] = enable_reliable_read(h, sid, 0)
+            event("reliable_change_ret")(user, h, sid, code)
+
+        def request_reliable(_user, h, sid, tag):
+            events[f"request_{tag}"] = (sid, write_reliable(h, sid, b"early", 5))
+            if tag == 21 and "cancelled_during_change" not in events:
+                # Close before the variant can enqueue its ACK.
+                events["cancelled_during_change"] = (sid, cancel_reliable(h, sid))
+            return tag in (13, 21)
+
+        reliable = ReliableContext(None, RELIABLE_REQUEST(request_reliable),
+            RELIABLE_CHANGE_RET(change_ret_reliable), RELIABLE_DATA(read_reliable), RELIABLE_EVENT(),
+            RELIABLE_EVENT(event("reliable_end")))
         def incoming_stream(h, stream, code):
             events["accept_stream"] = accepted(h, stream, C.byref(dg), 4)
-        direct = CC(IO(event("connected")), IO(), IO(event("failed")), SC(incoming_stream) if server else SC(), SC(), None)
+            if scenario == "relay-mixed":
+                api("AcceptPeerReliableStream", I, U, S, C.POINTER(ReliableContext))(
+                    h, stream, C.byref(reliable))
+        direct = CC(IO(event("connected")), IO(), IO(event("failed")), SC(incoming_stream) if server else SC(),
+                    SC(lambda h, sid, code: closed_streams.add(sid)), None)
         if server:
             sc = ServerCtx()
             sc.started, sc.error = IO(event("started")), IO(event("failed"))
@@ -168,6 +212,66 @@ def peer(dll, config, peer_config, port, pipe, initiator, directory, scenario):
         else:
             assert send(h, stream, b"ping", 4, 7) == 2
             wait_for(lambda: b"pong" in recv)
+        if scenario == "relay-mixed":
+            if not server:
+                reliable_created = CREATED(event("reliable_created"))
+                assert api("MakePeerReliableStream", I, U, U, C.POINTER(ReliableContext), U, CREATED, P)(
+                    h, 13, C.byref(reliable), 15, reliable_created, None) == 2
+            if server:
+                stream, early = wait_for(lambda: events.get("request_13"))
+                assert early == 1012  # EC_WrongStreamState inside on_request
+                # Runs off the SDK I/O thread. The write runs after the ACK is queued.
+                assert write_reliable(h, stream, b"pong", 4) == finish_reliable(h, stream) == 0
+                assert wait_for(lambda: events.get("partial")) == b"p"
+                events["read_resumed"] = True
+                assert enable_reliable_read(h, stream, 1) == 0
+                wait_for(lambda: events.get("reliable_end"))
+                assert events["reliable_data"] == b"ing"
+            else:
+                _, _, stream, code = wait_for(lambda: events.get("reliable_change_ret"))
+                assert code == 0
+                assert events["change_ret_operation"] == 0 and "reliable_data" not in events
+                assert write_reliable(h, stream, b"ping", 4) == finish_reliable(h, stream) == 0
+                assert enable_reliable_read(h, stream, 1) == 0
+                wait_for(lambda: events.get("reliable_end"))
+                assert events["reliable_data"] == b"pong"
+                # Creation succeeds even when the peer later rejects the variant change.
+                rejected_created = CREATED(event("rejected_created"))
+                assert api("MakePeerReliableStream", I, U, U, C.POINTER(ReliableContext), U, CREATED, P)(
+                    h, 19, C.byref(reliable), 16, rejected_created, None) == 2
+                created_code, created_stream, rid, _ = wait_for(lambda: events.get("rejected_created"))
+                assert created_code == 0 and created_stream and rid == 16
+
+            if server:
+                wait_for(lambda: events.get("request_19"))
+                assert "reliable_change_ret" not in events
+            else:
+                rejected = wait_for(lambda: (result := events.get("reliable_change_ret")) and result[-1] != 0 and result)
+                assert rejected[2:] == (created_stream, 1202)  # EC_PeerRejected
+
+            if server:
+                failed_stream, status = wait_for(lambda: events.get("cancelled_during_change"))
+                assert status == 0
+                wait_for(lambda: failed_stream in closed_streams)
+            else:
+                make_reliable = api("MakePeerReliableStream", I, U, U, C.POINTER(ReliableContext), U, CREATED, P)
+                failed_created = CREATED(event("failed_created"))
+                assert make_reliable(h, 21, C.byref(reliable), 17, failed_created, None) == 2
+                created_code, failed_stream, rid, _ = wait_for(lambda: events.get("failed_created"))
+                assert created_code == 0 and failed_stream and rid == 17
+            pipe.send("failed change closed")
+            pipe.recv()
+            if server:
+                wait_for(lambda: events.get("reliable_data") == b"ingagain")
+                assert "reliable_change_ret" not in events
+            else:
+                wait_for(lambda: failed_stream in closed_streams)
+                events.pop("reliable_change_ret", None)
+                retry_created = CREATED(event("retry_created"))
+                assert make_reliable(h, 21, C.byref(reliable), 18, retry_created, None) == 2
+                _, _, retry_stream, retry_code = wait_for(lambda: events.get("reliable_change_ret"))
+                assert retry_code == 0
+                assert write_reliable(h, retry_stream, b"again", 5) == 0
         pipe.send("done")
         pipe.recv()
     except Exception:
@@ -280,6 +384,10 @@ es_datagrams={0 if scenario == "relay-no-datagram" else 1}
                 assert [p.recv() for p in pipes] == ["first negotiation complete"] * 2
                 for p in pipes:
                     p.send("continue")
+            if scenario == "relay-mixed":
+                assert [p.recv() for p in pipes] == ["failed change closed"] * 2
+                for p in pipes:
+                    p.send("retry")
             assert all(p.recv() == "done" for p in pipes)
             for p in pipes:
                 p.send("stop")

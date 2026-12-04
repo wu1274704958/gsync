@@ -1,0 +1,17 @@
+[engine_config]
+bind_ip = "0.0.0.0"
+port = 0
+alpn = "echo"
+
+[p2p]
+name = "file-transfer"
+
+[lsquic_settings]
+es_base_plpmtu=1200
+es_max_plpmtu=1200
+es_dplpmtud=0
+es_init_max_data=33554432
+es_init_max_stream_data_bidi_local=2097152
+es_init_max_stream_data_bidi_remote=2097152
+es_max_cfcw=33554432
+es_max_sfcw=2097152

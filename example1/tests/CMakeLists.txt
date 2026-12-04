@@ -37,6 +37,9 @@ foreach(sample custom_stream_cli send_file pb_stream_cli test_variant_stream_cli
         ${CMAKE_SOURCE_DIR}/mqas/examples/${sample}/main.cpp)
     target_link_libraries(compile_${sample} PRIVATE mqas)
 endforeach()
+add_executable(mqas_p2p_sample_server EXCLUDE_FROM_ALL
+    ${CMAKE_SOURCE_DIR}/mqas/examples/test_p2p_ser/main.cpp)
+target_link_libraries(mqas_p2p_sample_server PRIVATE mqas)
 find_package(unofficial-pdcurses CONFIG QUIET)
 if(TARGET unofficial::pdcurses::pdcurses)
     # Build the standalone mqas samples from the parent workspace as well.
@@ -45,9 +48,6 @@ if(TARGET unofficial::pdcurses::pdcurses)
         ${CMAKE_SOURCE_DIR}/mqas/examples/test_p2p_cli/p2p_chat.cpp
         ${CMAKE_SOURCE_DIR}/mqas/examples/test_p2p_cli/test_p2p.pb.cc)
     target_link_libraries(mqas_p2p_sample_client PRIVATE mqas unofficial::pdcurses::pdcurses ${boringssl_crypto_LIBRARY})
-    add_executable(mqas_p2p_sample_server EXCLUDE_FROM_ALL
-        ${CMAKE_SOURCE_DIR}/mqas/examples/test_p2p_ser/main.cpp)
-    target_link_libraries(mqas_p2p_sample_server PRIVATE mqas)
     foreach(sample test_p2p_cli p2p_voice)
         add_library(compile_${sample} OBJECT EXCLUDE_FROM_ALL
             ${CMAKE_SOURCE_DIR}/mqas/examples/${sample}/main.cpp)

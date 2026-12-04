@@ -13,6 +13,7 @@
 #include <openssl/crypto.h>
 #include <mqas/io/timer.h>
 #include <mqas/tools/model/session_credential.h>
+#include <mqas/tools/relay_queue_config.h>
 
 
 constexpr uint8_t ContextCheckCode = 192;
@@ -22,7 +23,7 @@ ErrorCode GSY_ReleaseP2PSession(GSY_SessionHandle session) {
     return push_task_with_result<ErrorCode>([session] { return p2p_session_remove(session); });
 }
 
-void init_helper_stream(std::shared_ptr<mqas::tools::p2p::P2PHelperClientStream> helper_stream, GSY_LobbyStreamContext* context, GSY_StreamId stream_id, GSY_ConnectionHwnd owner, std::shared_ptr<GSY_PeerId> self_id);
+void init_helper_stream(std::shared_ptr<mqas::tools::p2p::P2PHelperClientStream> helper_stream, GSY_LobbyStreamContext* context, GSY_StreamId stream_id, GSY_ConnectionHwnd owner, std::shared_ptr<GSY_PeerId> self_id, size_t relay_queue_limit);
 
 static void handle_server_ready(GSY_LobbyStreamContext* context, GSY_ConnectionHwnd owner, GSY_StreamId sid,
     const std::shared_ptr<mqas::tools::proto::p2p::NotifyP2PServerReady>& msg) {
@@ -64,7 +65,11 @@ GSY_StreamId GSY_RegisterToLobby(GSY_ConnectionHwnd handle,const char* name,cons
     push_task([conn, context, name_copy = std::string(name ? name : ""), handle, completion]()
     {
         const auto connect = std::static_pointer_cast<mqas::core::Connect<HolePunchingStream>>(conn);
-        const auto setup = [context, name_copy, handle](std::shared_ptr<HolePunchingStream> stream) -> GSY_StreamId {
+        const auto& config = connect->get_connection_config();
+        namespace relay = mqas::tools::relay;
+        const auto relay_queue_limit = config ? relay::read_datagram_queue_limit(*config)
+            : relay::default_datagram_queue_limit;
+        const auto setup = [context, name_copy, handle, relay_queue_limit](std::shared_ptr<HolePunchingStream> stream) -> GSY_StreamId {
         if (stream == nullptr)
         {
             if (context->on_error)
@@ -98,9 +103,9 @@ GSY_StreamId GSY_RegisterToLobby(GSY_ConnectionHwnd handle,const char* name,cons
             handle_server_ready(context, handle, stream_id, msg);
         });
         auto self_id = std::make_shared<GSY_PeerId>(0);
-        auto init_helper_stream_func = [context,stream_id,handle,self_id](std::shared_ptr<mqas::tools::p2p::P2PHelperClientStream> helper_stream)
+        auto init_helper_stream_func = [context,stream_id,handle,self_id,relay_queue_limit](std::shared_ptr<mqas::tools::p2p::P2PHelperClientStream> helper_stream)
         {
-            init_helper_stream(std::move(helper_stream), context, stream_id, handle, self_id);
+            init_helper_stream(std::move(helper_stream), context, stream_id, handle, self_id, relay_queue_limit);
         };
         lobby_stream->on_change_helper_by_req = [stream, init_helper_stream_func](const mqas::tools::proto::p2p::ReqConnectPeer& msg)
         {
@@ -389,7 +394,7 @@ void set_result_data(GSY_HelperResult* result,
 }
 
 void init_helper_stream(std::shared_ptr<mqas::tools::p2p::P2PHelperClientStream> helper_stream,
-    GSY_LobbyStreamContext* context, GSY_StreamId stream_id, GSY_ConnectionHwnd owner, std::shared_ptr<GSY_PeerId> self_id)
+    GSY_LobbyStreamContext* context, GSY_StreamId stream_id, GSY_ConnectionHwnd owner, std::shared_ptr<GSY_PeerId> self_id, size_t relay_queue_limit)
 {
     helper_stream->on_server_ready.connect([context, owner, stream_id](const auto& msg) {
         handle_server_ready(context, owner, stream_id, msg);
@@ -405,7 +410,7 @@ void init_helper_stream(std::shared_ptr<mqas::tools::p2p::P2PHelperClientStream>
             context->on_attempt_connect(stream_id, msg->connect_data().ip().c_str(), static_cast<uint16_t>(msg->connect_data().port()),msg->connect_data().send_times()
                 , msg->connect_data().verify_code());
     });
-    helper_stream->on_quit_result.connect([context, stream_id, owner,self_id](const std::shared_ptr<mqas::tools::proto::p2p::NotifyConnectResult>& msg,std::shared_ptr<mqas::io::UdpSocket> socket)
+    helper_stream->on_quit_result.connect([context, stream_id, owner,self_id,relay_queue_limit](const std::shared_ptr<mqas::tools::proto::p2p::NotifyConnectResult>& msg,std::shared_ptr<mqas::io::UdpSocket> socket)
     {
         if(context->on_helper_quit_result)
         {
@@ -423,7 +428,7 @@ void init_helper_stream(std::shared_ptr<mqas::tools::p2p::P2PHelperClientStream>
                 std::array<unsigned char, 16> negotiation_id{};
                 std::memcpy(negotiation_id.data(), msg->negotiation_id().data(), negotiation_id.size());
                 relay->start(endpoint, msg->relay_cert_sha256(), std::move(*msg->mutable_relay_ticket()),
-                    mqas::tools::p2p::format_negotiation_id(negotiation_id), 15000,
+                    mqas::tools::p2p::format_negotiation_id(negotiation_id), 15000, relay_queue_limit,
                     [result, msg, deliver, weak = std::weak_ptr(relay)](ErrorCode code) mutable {
                         const auto transport = weak.lock();
                         if (!transport || !p2p_session_publish_relay(result.session_handle, transport->peer_address())) return;

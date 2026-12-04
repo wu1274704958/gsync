@@ -13,6 +13,7 @@ add_library(gsync_e1 SHARED
         ../src/example1/lib.cpp ../src/example1/lobby.cpp ../src/example1/p2p_session_registry.cpp
         ../src/example1/p2p_session.cpp ../src/example1/p2p_server.cpp
         ../src/example1/p2p_datagram_stream.cpp ../src/example1/p2p_connection_datagram.cpp
+        ../src/example1/p2p_reliable_stream.cpp ../src/example1/p2p_connection_reliable.cpp
         ../src/example1/p2p_datagram.pb.cc
         ${GSY_SOURCE_FILES})
 

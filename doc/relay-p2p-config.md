@@ -18,7 +18,10 @@ es_base_plpmtu=1350
 
 [relay]
 datagram_min_size=1200
+datagram_queue_limit=64
 ```
+
+每条外层连接都有独立的待发送 DATAGRAM 队列。`[relay].datagram_queue_limit` 按报文项数计，支持 1 到 65536，省略或无效时使用 64。GSY 客户端把此项写在创建大厅连接的本地配置中（文件传输应用的 `lobby.toml`），独立 Relay 客户端和 Relay server 则写在各自的配置文件中。
 
 1350 是本地和常见以太网路径的示例值，并不保证适用于所有公网网络。实际路径必须能传输包含 1200 字节 Datagram 和外层 QUIC 封装的 UDP 报文。VPN、隧道或更小的 MTU 可能导致探测失败；应按部署网络验证，不能把外层 MTU 降到 1200 后仍期望当前探测报文成功。Relay server 的证书和私钥通过 `ssl_cert_path`、`ssl_key_path` 配置。
 

@@ -32,6 +32,7 @@ extern "C" {
         EC_NotSupported,
         EC_Timeout,
         EC_SessionBusy,
+        EC_WouldBlock,
         //proto::p2p::RetCode begin
         EC_AlreadyExists = 1200,
         EC_NotExists,
