@@ -34,3 +34,5 @@ The program handles one file per peer connection. Reconnect to start another.
 Keep the peer example's bidirectional flow control windows on both sides
 for sustained transfers. In Relay mode the SDK also caps the inner QUIC packet
 size to the Relay socket's capacity.
+The example disables QUIC pacing in the lobby and peer configurations; gsync's
+Relay transport currently disables pacing on its outer connection as well.

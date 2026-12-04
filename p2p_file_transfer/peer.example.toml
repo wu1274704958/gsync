@@ -7,6 +7,7 @@ alpn = "echo"
 name = "file-transfer"
 
 [lsquic_settings]
+es_pace_packets=0
 es_base_plpmtu=1200
 es_max_plpmtu=1200
 es_dplpmtud=0

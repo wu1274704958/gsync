@@ -35,6 +35,7 @@ public:
             config["engine_config"]["alpn"] = "mqas-relay";
             config["engine_config"]["server_cert_sha256"] = pin;
             config["lsquic_settings"]["es_datagrams"] = 1;
+            config["lsquic_settings"]["es_pace_packets"] = 0;
             config["relay"]["datagram_min_size"] = 1200;
             config["relay"]["datagram_queue_limit"] = static_cast<std::int64_t>(datagram_queue_limit);
             engine_ = std::make_unique<Engine>(*io_cxt);

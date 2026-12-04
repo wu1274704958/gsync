@@ -15,3 +15,6 @@ log_config = """
 [relay]
 # Maximum pending DATAGRAMs on the client connection to Relay.
 datagram_queue_limit = 64
+
+[lsquic_settings]
+es_pace_packets = 0
