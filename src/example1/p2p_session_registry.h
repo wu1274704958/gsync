@@ -11,7 +11,7 @@ struct P2PSocketLease {
 };
 ErrorCode p2p_session_server_socket(GSY_SessionHandle, std::shared_ptr<mqas::io::UdpSocket>&,
     std::shared_ptr<const P2PSession>* metadata = nullptr);
-bool p2p_session_publish_relay(GSY_SessionHandle, const mqas::io::SocketAddress&);
+ErrorCode p2p_session_publish_relay(GSY_SessionHandle, const mqas::io::SocketAddress&);
 GSY_SessionHandle p2p_session_register(GSY_ConnectionHwnd, GSY_StreamId,
     const std::shared_ptr<mqas::io::UdpSocket>&, std::shared_ptr<P2PSession>, std::shared_ptr<P2PSocketLease> socket_lease = {});
 ErrorCode p2p_session_acquire(GSY_SessionHandle, std::shared_ptr<mqas::io::UdpSocket>&,

@@ -13,6 +13,11 @@ int main() {
     auto socket = std::make_shared<mqas::io::UdpSocket>();
     auto session = std::make_shared<P2PSession>();
     session->self_id = 7; session->peer_id = 8;
+    const auto received = P2PSession::Clock::now();
+    const auto future_issued = static_cast<uint64_t>(P2PSession::current_time_ms()) + 833;
+    if (!session->set_lifetime(future_issued, future_issued + 120000, received) ||
+        !session->valid_at(received) ||
+        session->valid_at(received + std::chrono::milliseconds(120000))) return 1;
     const auto h = p2p_session_register(1, 5, socket, session);
     std::shared_ptr<mqas::io::UdpSocket> locked;
     std::shared_ptr<const P2PSession> acquired;
@@ -28,8 +33,16 @@ int main() {
     ok &= p2p_session_remove(h) == EC_InvalidHandler;
     const auto released = p2p_session_register(1, 6, socket, session);
     ok &= p2p_session_remove(released) == EC_Ok && p2p_session_remove(released) == EC_InvalidHandler;
+    auto expired_credential = std::make_shared<P2PSession>();
+    ok &= !expired_credential->set_lifetime(100, 99, received);
+    ok &= !expired_credential->set_lifetime(100, 120101, received);
+    ok &= expired_credential->set_lifetime(100, 101, received - std::chrono::seconds(1));
+    const auto expired_relay = p2p_session_register(1, 10, socket, expired_credential);
+    ok &= p2p_session_publish_relay(expired_relay, {}) == EC_Timeout;
+    ok &= p2p_session_remove(expired_relay) == EC_Ok;
     auto another = std::make_shared<P2PSession>();
     const auto first = p2p_session_register(1, 10, socket, session);
+    ok &= p2p_session_publish_relay(first, {}) == EC_Ok;
     const auto second = p2p_session_register(1, 10, socket, another);
     ok &= first != second && p2p_session_acquire(first, locked, acquired) == EC_Ok &&
         p2p_session_acquire(second, other_socket, other_session) == EC_Ok &&
@@ -75,7 +88,6 @@ int main() {
     auto additional = std::make_shared<mqas::io::UdpSocket>();
     std::weak_ptr<mqas::io::UdpSocket> observed = additional;
     session->is_server = true;
-    session->expires_at_ms = UINT64_MAX;
     const auto lease = p2p_session_register(1, 12, additional, session,
         std::make_shared<P2PSocketLease>(additional, nullptr));
     additional.reset();

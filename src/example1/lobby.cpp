@@ -310,7 +310,19 @@ void set_result_data(GSY_HelperResult* result,
 
     result->ret = mapping_ret_code(msg->ret());
     result->session_handle = GSY_INVALID_SESSION_HANDLE;
+    result->peer_id = msg->peer_id();
+    result->is_server = msg->is_server() ? 1 : 0;
+    result->use_relay = msg->use_relay() ? 1 : 0;
     if (result->ret == EC_Ok) {
+        const auto received = P2PSession::Clock::now();
+        const auto reject = [&](const char* reason) {
+            LOG(WARNING) << "p2p_session stage=register result=rejected reason=" << reason
+                << " owner=" << owner << " stream=" << sid << " peer=" << msg->peer_id()
+                << " relay=" << msg->use_relay() << " issued_ms=" << msg->psk_issued_at_ms()
+                << " expires_ms=" << msg->psk_expires_at_ms();
+            result->ret = EC_Fail;
+            result->reason = reason;
+        };
         std::shared_ptr<mqas::core::IConnect> lobby;
         {
             std::lock_guard<std::mutex> lock(connect_mutex);
@@ -319,7 +331,7 @@ void set_result_data(GSY_HelperResult* result,
         }
         if (!lobby || lobby->security_info().handshake != mqas::core::HandshakeState::Succeeded ||
             lobby->security_info().authentication != mqas::core::PeerAuthentication::CertificatePin) {
-            result->ret = EC_Fail;
+            reject("Lobby authentication required");
             return;
         }
         mqas::io::SocketAddress peer_address;
@@ -332,9 +344,13 @@ void set_result_data(GSY_HelperResult* result,
             msg->peer_addr().ip().find('\0') != std::string::npos ||
             !mqas::io::Ip::str2addr(msg->peer_addr().ip().c_str(), static_cast<uint16_t>(msg->peer_addr().port()), peer_address.storage) ||
             local.native().sa_family != peer_address.native().sa_family)) ||
-            msg->psk_secret().size() != 32 || msg->psk_identity().size() != 16 || msg->negotiation_id().size() != 16 ||
-            !msg->psk_issued_at_ms() || msg->psk_expires_at_ms() <= msg->psk_issued_at_ms()) {
-            result->ret = EC_Fail;
+            msg->psk_secret().size() != 32 || msg->psk_identity().size() != 16 || msg->negotiation_id().size() != 16) {
+            reject("Invalid peer endpoint or session credential");
+            return;
+        }
+        auto credential = std::make_shared<P2PSession>();
+        if (!credential->set_lifetime(msg->psk_issued_at_ms(), msg->psk_expires_at_ms(), received)) {
+            reject("Invalid session credential lifetime");
             return;
         }
         if (relayed) {
@@ -345,13 +361,12 @@ void set_result_data(GSY_HelperResult* result,
                 !mqas::io::Ip::str2addr(address.ip().c_str(), address.port(), endpoint.storage) ||
                 pin.size() != 64 || pin.find_first_not_of("0123456789abcdefABCDEF") != pin.npos ||
                 msg->relay_ticket().size() != 65) {
-                result->ret = EC_Fail;
+                reject("Invalid relay endpoint or credentials");
                 return;
             }
             relay = std::make_shared<P2PRelaySocket>();
             socket.reset();
         }
-        auto credential = std::make_shared<P2PSession>();
         credential->relay = relay;
         std::memcpy(credential->secret.data(), msg->psk_secret().data(), credential->secret.size());
         std::memcpy(credential->identity.data(), msg->psk_identity().data(), credential->identity.size());
@@ -360,25 +375,34 @@ void set_result_data(GSY_HelperResult* result,
         credential->self_id = self_id;
         credential->is_server = msg->is_server();
         credential->peer_address = peer_address;
-        credential->issued_at_ms = msg->psk_issued_at_ms();
-        credential->expires_at_ms = msg->psk_expires_at_ms();
-        std::shared_ptr<P2PSocketLease> lease;
-        if (msg->use_non_lobby_socket() || relayed)
-            lease = std::make_shared<P2PSocketLease>(socket, io_cxt->make_shared<mqas::io::Timer>());
-        result->session_handle = p2p_session_register(owner, sid, socket, credential, lease);
-        if (lease && result->session_handle != GSY_INVALID_SESSION_HANDLE) {
-            const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count();
-            const auto delay = credential->expires_at_ms > now ? credential->expires_at_ms - now : 0;
+        try {
+            auto lease = std::make_shared<P2PSocketLease>(msg->use_non_lobby_socket() ? socket : nullptr,
+                io_cxt->make_shared<mqas::io::Timer>());
+            result->session_handle = p2p_session_register(owner, sid, socket, credential, lease);
+            if (result->session_handle == GSY_INVALID_SESSION_HANDLE) {
+                reject("Unable to register P2P session");
+                return;
+            }
+            const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
+                credential->deadline - P2PSession::Clock::now()).count();
             // Destroy the timer on the next I/O turn, after its callback has returned.
-            lease->expiry->start([handle = result->session_handle](mqas::io::Timer*) {
-                push_task([handle] { p2p_session_expire(handle); }, true);
-            }, delay, 0);
+            lease->expiry->start([handle = result->session_handle, weak = std::weak_ptr(relay)](mqas::io::Timer*) {
+                push_task([handle, weak] {
+                    if (const auto transport = weak.lock()) transport->expire_pending();
+                    p2p_session_expire(handle);
+                }, true);
+            }, remaining > 0 ? static_cast<uint64_t>(remaining) : 0, 0);
+        } catch (const std::exception& error) {
+            if (result->session_handle != GSY_INVALID_SESSION_HANDLE)
+                p2p_session_remove(result->session_handle);
+            result->session_handle = GSY_INVALID_SESSION_HANDLE;
+            LOG(WARNING) << "p2p_session stage=register negotiation_id="
+                << mqas::tools::p2p::format_negotiation_id(credential->negotiation_id)
+                << " result=exception detail=" << error.what();
+            reject("Unable to initialize P2P session or expiry timer");
+            return;
         }
-        if (result->session_handle == GSY_INVALID_SESSION_HANDLE) result->ret = EC_Fail;
     }
-    result->peer_id = msg->peer_id();
-    result->is_server = msg->is_server() ? 1 : 0;
 
     if (msg->has_peer_addr())
         set_address_data(&result->peer_addr, msg->peer_addr());
@@ -389,7 +413,6 @@ void set_result_data(GSY_HelperResult* result,
     if (msg->has_relay_addr())
         set_address_data(&result->relay_addr, msg->relay_addr());
 
-    result->use_relay = msg->use_relay() ? 1 : 0;
     result->relay_token = msg->relay_token().c_str();
 }
 
@@ -427,11 +450,18 @@ void init_helper_stream(std::shared_ptr<mqas::tools::p2p::P2PHelperClientStream>
                 mqas::io::Ip::str2addr(msg->relay_addr().ip().c_str(), msg->relay_addr().port(), endpoint.storage);
                 std::array<unsigned char, 16> negotiation_id{};
                 std::memcpy(negotiation_id.data(), msg->negotiation_id().data(), negotiation_id.size());
+                const auto id = mqas::tools::p2p::format_negotiation_id(negotiation_id);
                 relay->start(endpoint, msg->relay_cert_sha256(), std::move(*msg->mutable_relay_ticket()),
-                    mqas::tools::p2p::format_negotiation_id(negotiation_id), 15000, relay_queue_limit,
-                    [result, msg, deliver, weak = std::weak_ptr(relay)](ErrorCode code) mutable {
+                    id, 15000, relay_queue_limit,
+                    [result, msg, id, deliver, weak = std::weak_ptr(relay)](ErrorCode code) mutable {
                         const auto transport = weak.lock();
-                        if (!transport || !p2p_session_publish_relay(result.session_handle, transport->peer_address())) return;
+                        const char* failure = "Relay transport setup failed";
+                        if (code == EC_Ok) {
+                            code = transport ? p2p_session_publish_relay(result.session_handle, transport->peer_address())
+                                : EC_Disconnected;
+                            failure = code == EC_Timeout ? "P2P session expired before relay publication"
+                                : "Unable to publish relay endpoint";
+                        }
                         if (code == EC_Ok) {
                             auto set_virtual = [](GSY_sockaddr& destination, const mqas::io::SocketAddress& address) {
                                 mqas::tools::proto::p2p::Address data;
@@ -442,10 +472,13 @@ void init_helper_stream(std::shared_ptr<mqas::tools::p2p::P2PHelperClientStream>
                             set_virtual(result.address, transport->local_address());
                             set_virtual(result.peer_addr, transport->peer_address());
                         } else {
+                            LOG(WARNING) << "p2p_session stage=relay_result negotiation_id=" << id
+                                << " handle=" << result.session_handle << " peer=" << result.peer_id
+                                << " result=" << code << " reason=" << failure;
                             p2p_session_remove(result.session_handle);
                             result.session_handle = GSY_INVALID_SESSION_HANDLE;
                             result.ret = code;
-                            result.reason = "Relay transport setup failed";
+                            result.reason = failure;
                         }
                         deliver(result);
                     });

@@ -1,5 +1,7 @@
 #include "p2p_session_registry.h"
 #include "p2p_session.h"
+#include <easylogging++.h>
+#include <mqas/tools/model/session_credential.h>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -22,6 +24,15 @@ std::unordered_set<std::string> early_ready;
 std::unordered_set<GSY_SessionHandle> ready;
 std::string ready_key(GSY_ConnectionHwnd owner, GSY_StreamId stream, uint32_t peer, const std::string& id) {
     return std::to_string(owner) + ":" + std::to_string(stream) + ":" + std::to_string(peer) + ":" + id;
+}
+void log_session_check(const char* stage, GSY_SessionHandle handle, const P2PSession& session,
+    int64_t now, const char* result) {
+    LOG(INFO) << "p2p_session stage=" << stage << " result=" << result
+        << " negotiation_id=" << mqas::tools::p2p::format_negotiation_id(session.negotiation_id)
+        << " handle=" << handle << " server=" << session.is_server << " now_ms=" << now
+        << " issued_ms=" << session.issued_at_ms << " expires_ms=" << session.expires_at_ms
+        << " remaining_ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(
+            session.deadline - P2PSession::Clock::now()).count();
 }
 }
 GSY_SessionHandle p2p_session_register(GSY_ConnectionHwnd owner, GSY_StreamId stream,
@@ -55,8 +66,13 @@ GSY_SessionHandle p2p_session_mark_ready(GSY_ConnectionHwnd owner, GSY_StreamId 
     std::lock_guard lock(entries_mutex);
     for (const auto& [handle, entry] : entries) {
         const auto& s = *entry.session;
-        if (entry.owner == owner && entry.stream == stream && !s.is_server && s.peer_id == peer && s.valid_now() &&
+        if (entry.owner == owner && entry.stream == stream && !s.is_server && s.peer_id == peer &&
             id == std::string(reinterpret_cast<const char*>(s.negotiation_id.data()), s.negotiation_id.size())) {
+            const auto now = P2PSession::current_time_ms();
+            if (!s.valid_now()) {
+                log_session_check("mark_ready", handle, s, now, "expired");
+                return GSY_INVALID_SESSION_HANDLE;
+            }
             if (!s.relay || entry.relay_published) return handle;
             ready.insert(handle);
             return GSY_INVALID_SESSION_HANDLE;
@@ -68,13 +84,21 @@ GSY_SessionHandle p2p_session_mark_ready(GSY_ConnectionHwnd owner, GSY_StreamId 
 bool p2p_session_take_ready(GSY_SessionHandle handle) {
     std::lock_guard lock(entries_mutex); return ready.erase(handle) != 0;
 }
-bool p2p_session_publish_relay(GSY_SessionHandle handle, const mqas::io::SocketAddress& peer) {
+ErrorCode p2p_session_publish_relay(GSY_SessionHandle handle, const mqas::io::SocketAddress& peer) {
     std::lock_guard lock(entries_mutex);
     const auto it = entries.find(handle);
-    if (it == entries.end() || !it->second.session->valid_now()) return false;
+    if (it == entries.end()) {
+        LOG(WARNING) << "p2p_session stage=publish_relay result=missing_session handle=" << handle;
+        return EC_InvalidHandler;
+    }
+    const auto now = P2PSession::current_time_ms();
+    if (!it->second.session->valid_now()) {
+        log_session_check("publish_relay", handle, *it->second.session, now, "expired");
+        return EC_Timeout;
+    }
     it->second.session->peer_address = peer;
     it->second.relay_published = true;
-    return true;
+    return EC_Ok;
 }
 ErrorCode p2p_session_server_socket(GSY_SessionHandle handle, std::shared_ptr<mqas::io::UdpSocket>& socket,
     std::shared_ptr<const P2PSession>* metadata) {
@@ -119,6 +143,8 @@ void p2p_session_expire(GSY_SessionHandle handle) {
     std::lock_guard lock(entries_mutex);
     ready.erase(handle);
     removed = entries.extract(handle);
+    if (removed) log_session_check("expire", handle, *removed.mapped().session,
+        P2PSession::current_time_ms(), "expired");
 }
 ErrorCode p2p_session_remove(GSY_SessionHandle handle) {
     decltype(entries)::node_type removed;

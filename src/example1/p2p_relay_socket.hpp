@@ -54,7 +54,11 @@ public:
             engine_->start_recv();
             if (engine_->get_engine()->connect(relay, N_LSQVER).expired()) schedule(EC_ConnectFailed);
             else engine_->process_conns_lazy();
-        } catch (...) { schedule(EC_ConnectFailed); }
+        } catch (...) {
+            LOG(WARNING) << "p2p_relay_setup negotiation_id=" << negotiation_
+                << " stage=start result=exception";
+            schedule(EC_ConnectFailed);
+        }
     }
 
     // The virtual endpoint comes from the Relay pairing, so it is supplied to sub_engine pre-bound.
@@ -66,6 +70,10 @@ public:
     sigc::signal<void()> on_writable;
 
     bool ready() const noexcept { return ready_; }
+
+    void expire_pending() {
+        if (completion_) finish(EC_Timeout);
+    }
 
     mqas::io::SocketAddress local_address() const {
         mqas::io::SocketAddress address;
@@ -98,7 +106,8 @@ private:
         if (completion_) {
             if (timer_) timer_->stop();
             ready_ = code == EC_Ok;
-            LOG(INFO) << "p2p_relay_setup negotiation_id=" << negotiation_ << " result=" << code;
+            if (code == EC_Ok) LOG(INFO) << "p2p_relay_setup negotiation_id=" << negotiation_ << " result=" << code;
+            else LOG(WARNING) << "p2p_relay_setup negotiation_id=" << negotiation_ << " result=" << code;
             clear_ticket();
             auto callback = std::exchange(completion_, {});
             callback(code);
