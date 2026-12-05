@@ -337,7 +337,7 @@ public:
         }
     }
 
-    void draw(const std::string& command) const {
+    void draw(const std::string& command) {
         erase();
         mvaddnstr(0, 0, status_.c_str(), COLS - 1);
         mvprintw(1, 0, "Peer %u  |  r refresh  c ID connect  s PATH send  y/n confirm  x cancel  q quit", connection_);
@@ -346,8 +346,28 @@ public:
                 static_cast<unsigned long long>(manifest_.size));
         else if (state_ == State::sending || state_ == State::receiving || state_ == State::assembling) {
             const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started_).count();
-            mvprintw(2, 0, "%llu / %llu bytes  %.2f MiB/s", static_cast<unsigned long long>(completed_),
-                static_cast<unsigned long long>(manifest_.size), (completed_ - initial_) / std::max(seconds, .001) / 1048576);
+            uint64_t displayed = completed_;
+            if (state_ == State::receiving) {
+                std::lock_guard lock(mutex_);
+                for (const auto& [sid, lane] : lanes_) {
+                    if (lane.id <= 1) continue;
+                    if (lane.index && lane.write.valid()) displayed += manifest_.length(*lane.index);
+                    else if (const auto it = wires_.find(sid); it != wires_.end()) {
+                        const auto& bytes = it->second.input.bytes;
+                        constexpr size_t chunk_header = 1 + 4 + SHA256_DIGEST_LENGTH;
+                        if (!bytes.empty() && bytes.front() == static_cast<uint8_t>(Message::chunk) && bytes.size() > chunk_header)
+                            displayed += bytes.size() - chunk_header;
+                    }
+                }
+            }
+            displayed = std::min(displayed, manifest_.size);
+            const auto fraction = manifest_.size ? static_cast<double>(displayed) / manifest_.size : 1.0;
+            const int width = std::max(0, std::min(40, COLS - 12));
+            const int filled = static_cast<int>(fraction * width);
+            const std::string bar = "[" + std::string(filled, '#') + std::string(width - filled, '-') + "]";
+            mvprintw(2, 0, "%s %5.1f%%", bar.c_str(), fraction * 100);
+            if (LINES > 4) mvprintw(3, 0, "%.1f / %.1f KiB  avg %.2f MiB/s", displayed / 1024.0,
+                manifest_.size / 1024.0, (displayed - initial_) / std::max(seconds, .001) / 1048576);
         }
         int row = 4;
         for (const auto& [id, name] : peers_) {
