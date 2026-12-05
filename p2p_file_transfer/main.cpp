@@ -100,6 +100,8 @@ class App {
         std::future<Bytes> read;
         std::future<void> write;
         std::optional<uint64_t> blocked_epoch;
+        bool closing = false;
+        bool fin_sent = false;
     };
     struct Wire {
         GSY_P2PStreamId id = 0;
@@ -215,9 +217,9 @@ public:
                 if (connection != app.connection_) return;
                 const auto lane = app.lanes_.find(sid);
                 if (lane == app.lanes_.end()) return;
-                const bool control_closed = lane->second.id == 1;
+                const bool expected_close = lane->second.id > 1 && lane->second.fin_sent;
                 app.lanes_.erase(lane);
-                if (control_closed || (app.state_ != State::idle && app.state_ != State::done))
+                if (!expected_close)
                     throw std::runtime_error("File stream closed. Reconnect to resume.");
             });
         };
@@ -266,7 +268,7 @@ public:
 
         require(connection_ && (state_ == State::idle || state_ == State::done), "No idle peer connection");
         require(lanes_.size() == 1 && lanes_.begin()->second.id == 1,
-            "Reconnect before starting another file");
+            "Wait for the previous file streams to close");
         source_ = path;
         auto name = path.filename().u8string();
         Manifest m;
@@ -305,7 +307,7 @@ public:
                 state_ = State::offered;
                 status_ = "Waiting for file acceptance";
             }
-            if (state_ == State::scanning && ready(scan_)) {
+            if (state_ == State::scanning && lanes_.size() == 1 && ready(scan_)) {
                 present_ = scan_.get();
                 start_progress();
                 Bytes response{static_cast<uint8_t>(config_.lanes)};
@@ -316,13 +318,13 @@ public:
             }
             if (state_ == State::assembling && ready(assembly_)) {
                 const auto result = assembly_.get();
-                state_ = State::done;
                 queue(control(), frame(Message::done));
-                status_ = "Saved " + result.string();
+                complete_transfer("Saved " + result.string());
             }
             for (auto& [sid, lane] : lanes_) service(sid, lane);
             if (state_ == State::sending) dispatch_chunks();
             flush_outputs();
+            finish_data_streams();
             if (state_ == State::receiving && completed_ == manifest_.size) {
                 assembly_ = workers_.submit([directory = config_.directory, parts = parts_, m = manifest_] {
                     return complete_file(directory, parts, m);
@@ -433,6 +435,7 @@ private:
         if (session_) GSY_ReleaseP2PSession(std::exchange(session_, GSY_INVALID_SESSION_HANDLE));
         state_ = State::idle;
         lanes_.clear();
+        completion_status_.clear();
         expected_data_lanes_ = 0;
         first_write_sid_ = 0;
         {
@@ -594,6 +597,23 @@ private:
         }
     }
 
+    void complete_transfer(std::string status) {
+        state_ = State::done;
+        completion_status_ = std::move(status);
+        for (auto& [sid, lane] : lanes_)
+            if (lane.id > 1) lane.closing = true;
+    }
+
+    void finish_data_streams() {
+        for (auto& [sid, lane] : lanes_) {
+            if (!lane.closing || lane.fin_sent || !lane.output.empty()) continue;
+            require(GSY_FinishPeerReliableStream(connection_, sid) == EC_Ok, "Cannot finish file stream");
+            lane.fin_sent = true;
+        }
+        if (state_ == State::done && lanes_.size() == 1 && !completion_status_.empty())
+            status_ = std::exchange(completion_status_, {});
+    }
+
     void dispatch_chunks() {
         // Start the first wave after every requested data stream has been accepted.
         if (lanes_.size() != expected_data_lanes_ + 1) return;
@@ -631,7 +651,8 @@ private:
         switch (type) {
         case Message::offer:
 
-            require(lane.id == 1 && state_ == State::idle, "Unexpected file offer");
+            require(lane.id == 1 && (state_ == State::idle || state_ == State::done), "Unexpected file offer");
+            completion_status_.clear();
             manifest_ = read_offer(input);
             state_ = State::confirm;
             status_ = "Incoming file (y/n)";
@@ -670,7 +691,7 @@ private:
             break;
         }
         case Message::committed: {
-            if (state_ == State::done) break;
+            if (lane.closing) break;
             require(lane.id > 1 && state_ == State::sending && lane.index, "Unexpected chunk acknowledgement");
             const auto index = input.number(4);
             require(index == *lane.index && input.rest().empty(), "Invalid chunk acknowledgement");
@@ -682,8 +703,7 @@ private:
         case Message::done:
             require(lane.id == 1 && state_ == State::sending && input.rest().empty(), "Unexpected transfer completion");
             completed_ = manifest_.size;
-            state_ = State::done;
-            status_ = "Transfer complete";
+            complete_transfer("Transfer complete");
             break;
         case Message::reject:
             require(lane.id == 1 && state_ == State::offered, "Unexpected transfer rejection");
@@ -718,6 +738,7 @@ private:
     std::map<GSY_StreamId, Wire> wires_;
     std::atomic_bool invalid_frame_{false};
     std::map<GSY_StreamId, Lane> lanes_;
+    std::string completion_status_;
     size_t expected_data_lanes_ = 0;
     GSY_StreamId first_write_sid_ = 0;
     Manifest manifest_;

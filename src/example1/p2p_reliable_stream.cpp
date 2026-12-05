@@ -89,7 +89,7 @@ size_t P2PReliableStream::do_read()
 void P2PReliableStream::end()
 {
     if (std::exchange(ended_, true)) return;
-    want_read(false);
+    shutdown(mqas::core::StreamAspect::Read);
     if (context_.on_end) context_.on_end(context_.user, connection_, sid());
 }
 
